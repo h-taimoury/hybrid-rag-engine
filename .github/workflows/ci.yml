@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  api-lint-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install API dependencies
+        run: pip install -e "./api[dev]"
+      - name: Lint with Ruff
+        run: ruff check api
+      - name: Run unit tests
+        run: pytest api/tests -m "not integration" -q
+      - name: Validate Docker Compose syntax
+        run: docker compose config -q
