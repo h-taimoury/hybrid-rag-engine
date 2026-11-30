@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     rate_limit_per_day: int = 50
     daily_budget_usd: float = 0.50
 
-    confidence_min_dense: float = 0.55
-    confidence_min_bm25: float = 4.0
+    confidence_min_dense: float = 0.65
+    confidence_min_bm25: float = 12.0
     semantic_cache_threshold: float = 0.96
 
     @property

@@ -71,3 +71,11 @@ class HealthResponse(BaseModel):
     postgres: bool
     qdrant: bool
     version: str
+
+
+class DocumentInfo(BaseModel):
+    doc_id: str
+    filename: str
+    title: str
+    page_count: int
+    chunk_count: int

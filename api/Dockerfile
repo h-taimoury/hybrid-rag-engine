@@ -11,10 +11,10 @@ COPY app ./app
 
 RUN pip install --upgrade pip && pip install . \
     && useradd --create-home --shell /bin/bash appuser \
-    && chown -R appuser:appuser /app
+    && mkdir -p /home/appuser/.cache \
+    && chown -R appuser:appuser /app /home/appuser/.cache
 
 USER appuser
 EXPOSE 8000
 
-# Invariant: --workers 1 keeps per-IP sliding-window rate limits exact without Redis
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]
