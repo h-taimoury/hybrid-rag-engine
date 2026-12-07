@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -22,6 +22,7 @@ from app.cache import (
 from app.config import get_settings
 from app.db import DataClients
 from app.embeddings import LocalHybridEmbedder
+from app.evals import get_eval_run, list_eval_runs
 from app.guardrails import evaluate_input_guardrails
 from app.llm import LLMUsage, build_llm_provider, verify_citations
 from app.logging_config import configure_logging, correlation_id_var
@@ -36,6 +37,8 @@ from app.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.retrieval import hybrid_search
 from app.schemas import (
     DocumentInfo,
+    EvalListResponse,
+    EvalRunDetail,
     HealthResponse,
     LatenciesMs,
     QueryRequest,
@@ -75,7 +78,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await ensure_cache_collection(clients.qdrant)
         await asyncio.to_thread(embedder.load)
         logger.info(
-            "Slice 3 pipeline ready (llm_provider=%s, model=%s, reasoning=%s)",
+            "Pipeline ready (version=%s, llm_provider=%s, model=%s, reasoning=%s)",
+            settings.app_version,
             settings.llm_provider,
             llm_provider.model_id,
             settings.llm_reasoning_effort,
@@ -195,6 +199,23 @@ async def list_documents() -> list[DocumentInfo]:
     ]
 
 
+@app.get("/api/v1/evals", response_model=EvalListResponse, tags=["evals"])
+async def get_evals(limit: int = 20) -> EvalListResponse:
+    clamped = max(1, min(limit, 100))
+    runs = await list_eval_runs(
+        clients.pg_pool, settings.resolved_evals_dir, limit=clamped
+    )
+    return EvalListResponse(latest=runs[0] if runs else None, runs=runs)
+
+
+@app.get("/api/v1/evals/{run_id}", response_model=EvalRunDetail, tags=["evals"])
+async def get_eval_by_id(run_id: str) -> EvalRunDetail:
+    detail = await get_eval_run(clients.pg_pool, settings.resolved_evals_dir, run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Evaluation run not found.")
+    return detail
+
+
 @app.post("/api/v1/query", tags=["rag"])
 async def query_documents(payload: QueryRequest) -> StreamingResponse:
     corr_id = correlation_id_var.get()
@@ -311,7 +332,7 @@ async def query_documents(payload: QueryRequest) -> StreamingResponse:
 
             CACHE_EVENTS_TOTAL.labels(outcome="miss").inc()
 
-            # 3. Hybrid Retrieval + Raw-Score Confidence Gate (exact Slice 2 interface)
+            # 3. Hybrid Retrieval + Raw-Score Confidence Gate
             tr0 = time.perf_counter()
             passed, hits = await hybrid_search(
                 qdrant=clients.qdrant,

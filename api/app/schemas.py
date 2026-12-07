@@ -1,4 +1,5 @@
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -84,3 +85,28 @@ class HealthResponse(BaseModel):
     version: str
     llm_provider: str | None = None
     model_id: str | None = None
+
+
+class EvalRunSummary(BaseModel):
+    run_id: str
+    git_sha: str
+    tier: Literal["tier1_ci", "tier2_release"]
+    dataset_version: str
+    created_at: datetime
+    recall_at_5: float | None = None
+    mrr: float | None = None
+    guardrail_catch_rate: float | None = None
+    citation_faithfulness: float | None = None
+    refusal_accuracy: float | None = None
+    p95_latency_ms: float | None = None
+    gate_passed: bool | None = None
+    source: Literal["postgres", "baseline_snapshot"] = "postgres"
+
+
+class EvalRunDetail(EvalRunSummary):
+    cases_json: dict[str, Any]
+
+
+class EvalListResponse(BaseModel):
+    latest: EvalRunSummary | None = None
+    runs: list[EvalRunSummary] = Field(default_factory=list)
