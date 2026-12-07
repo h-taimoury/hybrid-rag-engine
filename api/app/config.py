@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -7,7 +8,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "hybrid-rag-engine"
-    app_version: str = "0.1.0"
+    app_version: str = "0.3.0"
     app_env: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000,http://localhost:8080"
@@ -15,8 +16,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://rag:rag_dev_change_me@postgres:5432/rag"
     qdrant_url: str = "http://qdrant:6333"
 
-    llm_provider: str = "openai"
-    llm_model: str = "gpt-4o-mini"
+    llm_provider: Literal["mock", "openai"] = "mock"
+    llm_model: str = "gpt-6-luna"
+    llm_reasoning_effort: Literal["auto", "none", "low", "medium", "high"] = "auto"
     openai_api_key: str = ""
     dense_embed_model: str = "BAAI/bge-small-en-v1.5"
     sparse_embed_model: str = "Qdrant/bm25"
@@ -32,6 +34,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def has_openai_key(self) -> bool:
+        key = self.openai_api_key.strip()
+        return bool(key) and not key.startswith("sk-replace")
 
 
 @lru_cache

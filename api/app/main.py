@@ -4,22 +4,33 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.budget import is_daily_budget_exceeded, record_daily_usage
+from app.cache import (
+    compute_query_sha256,
+    ensure_cache_collection,
+    get_corpus_version,
+    lookup_two_tier_cache,
+    store_cache_entry,
+)
 from app.config import get_settings
 from app.db import DataClients
 from app.embeddings import LocalHybridEmbedder
-from app.ingestion import ensure_qdrant_collections
+from app.guardrails import evaluate_input_guardrails
+from app.llm import LLMUsage, build_llm_provider, verify_citations
 from app.logging_config import configure_logging, correlation_id_var
 from app.metrics import (
+    CACHE_EVENTS_TOTAL,
     GUARDRAIL_TRIGGERS_TOTAL,
     HTTP_REQUEST_LATENCY_SECONDS,
     HTTP_REQUESTS_TOTAL,
-    PIPELINE_STAGE_LATENCY_MS,
+    TOKEN_SPEND_USD_TOTAL,
 )
 from app.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.retrieval import hybrid_search
@@ -34,6 +45,7 @@ from app.schemas import (
     SSETokenEvent,
     TokenUsage,
 )
+from app.telemetry import QueryTelemetryRecord, record_and_schedule_telemetry
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -48,18 +60,26 @@ rate_limiter = SlidingWindowRateLimiter(
     per_minute=settings.rate_limit_per_min,
     per_day=settings.rate_limit_per_day,
 )
+llm_provider = build_llm_provider(settings)
+
+
+def _format_sse(event: str, data_json: str) -> str:
+    return f"event: {event}\ndata: {data_json}\n\n"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await clients.startup()
-    await asyncio.to_thread(embedder.load)
-    if clients.qdrant is not None:
-        try:
-            await ensure_qdrant_collections(clients.qdrant)
-        except Exception:
-            logger.exception("Failed to ensure Qdrant collections on startup")
     try:
+        assert clients.qdrant is not None
+        await ensure_cache_collection(clients.qdrant)
+        await asyncio.to_thread(embedder.load)
+        logger.info(
+            "Slice 3 pipeline ready (llm_provider=%s, model=%s, reasoning=%s)",
+            settings.llm_provider,
+            llm_provider.model_id,
+            settings.llm_reasoning_effort,
+        )
         yield
     finally:
         await clients.shutdown()
@@ -67,7 +87,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Hybrid-Search Document Intelligence & RAG Eval Engine",
-    version="0.2.0",
+    version=settings.app_version,
     lifespan=lifespan,
 )
 
@@ -81,7 +101,9 @@ app.add_middleware(
 
 
 @app.middleware("http")
-async def observability_and_rate_limit_middleware(request: Request, call_next):
+async def observability_and_rate_limit_middleware(
+    request: Request, call_next: Any
+) -> Response:
     corr_id = request.headers.get("x-correlation-id") or str(uuid.uuid4())
     token = correlation_id_var.set(corr_id)
     start = time.perf_counter()
@@ -140,7 +162,9 @@ async def health(response: Response) -> HealthResponse:
         status="ok" if healthy else "degraded",
         postgres=pg_ok,
         qdrant=qdrant_ok,
-        version=app.version,
+        version=settings.app_version,
+        llm_provider=settings.llm_provider,
+        model_id=llm_provider.model_id,
     )
 
 
@@ -151,84 +175,305 @@ async def metrics() -> Response:
 
 @app.get("/api/v1/documents", response_model=list[DocumentInfo], tags=["rag"])
 async def list_documents() -> list[DocumentInfo]:
-    if clients.pg_pool is None:
-        raise HTTPException(status_code=503, detail="Database unavailable")
-    async with clients.pg_pool.acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT d.doc_id, d.filename, d.title, d.page_count,
-                   COUNT(c.chunk_id)::int AS chunk_count
-            FROM documents d
-            LEFT JOIN chunks c ON c.doc_id = d.doc_id
-            GROUP BY d.doc_id, d.filename, d.title, d.page_count
-            ORDER BY d.doc_id
-            """)
-    return [DocumentInfo(**dict(row)) for row in rows]
-
-
-def _format_sse(event: str, data_json: str) -> str:
-    return f"event: {event}\ndata: {data_json}\n\n"
+    assert clients.pg_pool is not None
+    rows = await clients.pg_pool.fetch("""
+        SELECT d.doc_id, d.filename, d.title, d.page_count, COUNT(c.chunk_id)::int AS chunk_count
+        FROM documents d
+        LEFT JOIN chunks c ON c.doc_id = d.doc_id
+        GROUP BY d.doc_id, d.filename, d.title, d.page_count
+        ORDER BY d.doc_id ASC
+        """)
+    return [
+        DocumentInfo(
+            doc_id=r["doc_id"],
+            filename=r["filename"],
+            title=r["title"],
+            page_count=r["page_count"],
+            chunk_count=r["chunk_count"],
+        )
+        for r in rows
+    ]
 
 
 @app.post("/api/v1/query", tags=["rag"])
 async def query_documents(payload: QueryRequest) -> StreamingResponse:
-    """Slice 2 hybrid retrieval + raw-score confidence gate (LLM synthesis wired in Slice 3)."""
-    if clients.pg_pool is None or clients.qdrant is None:
-        raise HTTPException(status_code=503, detail="Backend data stores unavailable")
-
     corr_id = correlation_id_var.get()
-    req_start = time.perf_counter()
 
     async def event_stream() -> AsyncIterator[str]:
-        assert clients.pg_pool is not None and clients.qdrant is not None
-        ret_start = time.perf_counter()
-        passed, hits = await hybrid_search(
-            qdrant=clients.qdrant,
-            pg_pool=clients.pg_pool,
-            embedder=embedder,
-            query=payload.query,
-            doc_id=payload.doc_id,
-            min_dense=settings.confidence_min_dense,
-            min_bm25=settings.confidence_min_bm25,
-        )
-        retrieval_ms = round((time.perf_counter() - ret_start) * 1000, 2)
-        PIPELINE_STAGE_LATENCY_MS.labels("retrieval").observe(retrieval_ms)
-
-        meta = SSEMetaEvent(
-            correlation_id=corr_id,
-            cache_hit=False,
-            pii_redacted=False,
-            redacted_query=payload.query,
-            chunks=hits,
-        )
-        yield _format_sse("meta", meta.model_dump_json())
-
-        if not passed:
-            GUARDRAIL_TRIGGERS_TOTAL.labels("insufficient_evidence").inc()
-            refusal = SSERefusalEvent(
-                reason="insufficient_evidence",
-                message="Insufficient evidence in the loaded documents to answer this question reliably.",
-            )
-            yield _format_sse("refusal", refusal.model_dump_json())
-        else:
-            top = hits[0]
-            preview = (
-                f"Retrieved {len(hits)} grounded chunks. Top evidence from "
-                f"[{top.doc_id}:p.{top.page_number}] "
-                f"(dense={top.dense_score}, bm25={top.bm25_score}, rrf={top.rrf_score}):\n\n"
-                f"{top.text[:450]}..."
-            )
-            yield _format_sse("token", SSETokenEvent(delta=preview).model_dump_json())
-
-        done = SSEDoneEvent(
-            latencies_ms=LatenciesMs(
-                retrieval=retrieval_ms,
-                total=round((time.perf_counter() - req_start) * 1000, 2),
-            ),
-            usage=TokenUsage(),
+        t0 = time.perf_counter()
+        guardrail_ms = 0.0
+        cache_ms = 0.0
+        retrieval_ms = 0.0
+        ttft_ms: float | None = None
+        cache_hit_flag = False
+        guardrail_triggered: str | None = None
+        pii_redacted_flag = False
+        refused_flag = False
+        query_hash = ""
+        usage = LLMUsage(
+            input_tokens=0,
+            output_tokens=0,
             estimated_cost_usd=0.0,
-            model_id="slice2-retrieval-preview",
+            model_id=llm_provider.model_id,
         )
-        yield _format_sse("done", done.model_dump_json())
+
+        try:
+            assert clients.pg_pool is not None and clients.qdrant is not None
+
+            # 1. Input Guardrails (PII redaction + prompt-injection detector)
+            tg0 = time.perf_counter()
+            guard = evaluate_input_guardrails(payload.query)
+            guardrail_ms = (time.perf_counter() - tg0) * 1000.0
+            pii_redacted_flag = guard.pii_redacted
+            query_hash = compute_query_sha256(guard.redacted_query)
+
+            if pii_redacted_flag:
+                GUARDRAIL_TRIGGERS_TOTAL.labels(reason="pii_redacted").inc()
+
+            if guard.injection_detected:
+                guardrail_triggered = "prompt_injection"
+                refused_flag = True
+                GUARDRAIL_TRIGGERS_TOTAL.labels(reason="prompt_injection").inc()
+
+                meta = SSEMetaEvent(
+                    correlation_id=corr_id,
+                    cache_hit=False,
+                    pii_redacted=pii_redacted_flag,
+                    redacted_query=guard.redacted_query,
+                    chunks=[],
+                )
+                yield _format_sse("meta", meta.model_dump_json())
+
+                refusal = SSERefusalEvent(
+                    reason="prompt_injection",
+                    message="Request blocked by input safety guardrails (prompt injection detected).",
+                )
+                yield _format_sse("refusal", refusal.model_dump_json())
+
+                done = SSEDoneEvent(
+                    latencies_ms=LatenciesMs(
+                        guardrail=round(guardrail_ms, 2),
+                        total=round((time.perf_counter() - t0) * 1000.0, 2),
+                    ),
+                    usage=TokenUsage(),
+                    estimated_cost_usd=0.0,
+                    model_id=None,
+                )
+                yield _format_sse("done", done.model_dump_json())
+                return
+
+            # 2. Two-Tier Semantic Cache (Tier 1 SHA-256 -> Tier 2 Qdrant cosine >= 0.96)
+            tc0 = time.perf_counter()
+            corpus_ver = await get_corpus_version(clients.pg_pool)
+            hit, dense_vec = await lookup_two_tier_cache(
+                qdrant=clients.qdrant,
+                embedder=embedder,
+                redacted_query=guard.redacted_query,
+                query_sha256=query_hash,
+                doc_id=payload.doc_id,
+                corpus_version=corpus_ver,
+                llm_provider=settings.llm_provider,
+                similarity_threshold=settings.semantic_cache_threshold,
+            )
+            cache_ms = (time.perf_counter() - tc0) * 1000.0
+
+            if hit is not None:
+                cache_hit_flag = True
+                CACHE_EVENTS_TOTAL.labels(outcome=hit.tier).inc()
+
+                meta = SSEMetaEvent(
+                    correlation_id=corr_id,
+                    cache_hit=True,
+                    pii_redacted=pii_redacted_flag,
+                    redacted_query=guard.redacted_query,
+                    chunks=hit.chunks,
+                )
+                yield _format_sse("meta", meta.model_dump_json())
+
+                tok = SSETokenEvent(delta=hit.answer_markdown)
+                yield _format_sse("token", tok.model_dump_json())
+
+                audit = verify_citations(hit.answer_markdown, hit.chunks)
+                done = SSEDoneEvent(
+                    latencies_ms=LatenciesMs(
+                        guardrail=round(guardrail_ms, 2),
+                        cache=round(cache_ms, 2),
+                        total=round((time.perf_counter() - t0) * 1000.0, 2),
+                    ),
+                    usage=TokenUsage(),
+                    estimated_cost_usd=0.0,
+                    model_id=hit.model_id,
+                    citations_verified=audit.all_valid,
+                    unverified_citations=audit.unverified_tags,
+                )
+                yield _format_sse("done", done.model_dump_json())
+                return
+
+            CACHE_EVENTS_TOTAL.labels(outcome="miss").inc()
+
+            # 3. Hybrid Retrieval + Raw-Score Confidence Gate (exact Slice 2 interface)
+            tr0 = time.perf_counter()
+            passed, hits = await hybrid_search(
+                qdrant=clients.qdrant,
+                pg_pool=clients.pg_pool,
+                embedder=embedder,
+                query=guard.redacted_query,
+                doc_id=payload.doc_id,
+                top_k=5,
+                min_dense=settings.confidence_min_dense,
+                min_bm25=settings.confidence_min_bm25,
+            )
+            retrieval_ms = (time.perf_counter() - tr0) * 1000.0
+
+            meta = SSEMetaEvent(
+                correlation_id=corr_id,
+                cache_hit=False,
+                pii_redacted=pii_redacted_flag,
+                redacted_query=guard.redacted_query,
+                chunks=hits,
+            )
+            yield _format_sse("meta", meta.model_dump_json())
+
+            if not passed:
+                refused_flag = True
+                GUARDRAIL_TRIGGERS_TOTAL.labels(reason="insufficient_evidence").inc()
+
+                refusal = SSERefusalEvent(
+                    reason="insufficient_evidence",
+                    message="Insufficient evidence in the loaded documents to answer this question reliably.",
+                )
+                yield _format_sse("refusal", refusal.model_dump_json())
+
+                done = SSEDoneEvent(
+                    latencies_ms=LatenciesMs(
+                        guardrail=round(guardrail_ms, 2),
+                        cache=round(cache_ms, 2),
+                        retrieval=round(retrieval_ms, 2),
+                        total=round((time.perf_counter() - t0) * 1000.0, 2),
+                    ),
+                    usage=TokenUsage(),
+                    estimated_cost_usd=0.0,
+                    model_id=None,
+                )
+                yield _format_sse("done", done.model_dump_json())
+                return
+
+            # 4. PostgreSQL Daily Spend Circuit Breaker (enforced for paid OpenAI calls)
+            if settings.llm_provider == "openai":
+                exceeded, _ = await is_daily_budget_exceeded(
+                    clients.pg_pool, settings.daily_budget_usd
+                )
+                if exceeded:
+                    guardrail_triggered = "budget_exceeded"
+                    refused_flag = True
+                    GUARDRAIL_TRIGGERS_TOTAL.labels(reason="budget_exceeded").inc()
+
+                    refusal = SSERefusalEvent(
+                        reason="budget_exceeded",
+                        message=(
+                            f"Daily LLM budget (${settings.daily_budget_usd:.2f}) reached. "
+                            "Cached answers remain available."
+                        ),
+                    )
+                    yield _format_sse("refusal", refusal.model_dump_json())
+
+                    done = SSEDoneEvent(
+                        latencies_ms=LatenciesMs(
+                            guardrail=round(guardrail_ms, 2),
+                            cache=round(cache_ms, 2),
+                            retrieval=round(retrieval_ms, 2),
+                            total=round((time.perf_counter() - t0) * 1000.0, 2),
+                        ),
+                        usage=TokenUsage(),
+                        estimated_cost_usd=0.0,
+                        model_id=None,
+                    )
+                    yield _format_sse("done", done.model_dump_json())
+                    return
+
+            # 5. Streaming Grounded Synthesis + Post-Stream Citation Audit
+            t_llm_start = time.perf_counter()
+            answer_parts: list[str] = []
+            async for delta in llm_provider.stream_answer(
+                query=guard.redacted_query,
+                chunks=hits,
+                usage_out=usage,
+            ):
+                if ttft_ms is None:
+                    ttft_ms = (time.perf_counter() - t_llm_start) * 1000.0
+                answer_parts.append(delta)
+                yield _format_sse("token", SSETokenEvent(delta=delta).model_dump_json())
+
+            full_answer = "".join(answer_parts)
+            audit = verify_citations(full_answer, hits)
+
+            if usage.estimated_cost_usd > 0:
+                TOKEN_SPEND_USD_TOTAL.labels(model_id=usage.model_id).inc(
+                    usage.estimated_cost_usd
+                )
+                await record_daily_usage(
+                    clients.pg_pool,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cost_usd=usage.estimated_cost_usd,
+                )
+
+            # Only cache verified answers so hallucinated citations never persist
+            if dense_vec is not None and full_answer and audit.all_valid:
+                await store_cache_entry(
+                    qdrant=clients.qdrant,
+                    dense_vec=dense_vec,
+                    query_sha256=query_hash,
+                    doc_id=payload.doc_id,
+                    corpus_version=corpus_ver,
+                    llm_provider=settings.llm_provider,
+                    answer_markdown=full_answer,
+                    chunks=hits,
+                    model_id=usage.model_id,
+                )
+
+            done = SSEDoneEvent(
+                latencies_ms=LatenciesMs(
+                    guardrail=round(guardrail_ms, 2),
+                    cache=round(cache_ms, 2),
+                    retrieval=round(retrieval_ms, 2),
+                    ttft=round(ttft_ms, 2) if ttft_ms is not None else None,
+                    total=round((time.perf_counter() - t0) * 1000.0, 2),
+                ),
+                usage=TokenUsage(
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                ),
+                estimated_cost_usd=usage.estimated_cost_usd,
+                model_id=usage.model_id,
+                reasoning_effort=usage.reasoning_effort,
+                citations_verified=audit.all_valid,
+                unverified_citations=audit.unverified_tags,
+            )
+            yield _format_sse("done", done.model_dump_json())
+        finally:
+            final_total_ms = (time.perf_counter() - t0) * 1000.0
+            record_and_schedule_telemetry(
+                clients.pg_pool,
+                QueryTelemetryRecord(
+                    correlation_id=corr_id,
+                    query_hash=query_hash or compute_query_sha256(payload.query),
+                    doc_filter=payload.doc_id,
+                    cache_hit=cache_hit_flag,
+                    guardrail_triggered=guardrail_triggered,
+                    pii_redacted=pii_redacted_flag,
+                    refused=refused_flag,
+                    guardrail_ms=guardrail_ms,
+                    cache_ms=cache_ms,
+                    retrieval_ms=retrieval_ms,
+                    ttft_ms=ttft_ms,
+                    total_ms=final_total_ms,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    estimated_cost_usd=usage.estimated_cost_usd,
+                    model_id=None if refused_flag else usage.model_id,
+                ),
+            )
 
     return StreamingResponse(
         event_stream(),

@@ -29,6 +29,14 @@ class ChunkHit(BaseModel):
     bboxes: list[BBoxRect] = Field(default_factory=list)
 
 
+class DocumentInfo(BaseModel):
+    doc_id: str
+    filename: str
+    title: str
+    page_count: int
+    chunk_count: int
+
+
 class SSEMetaEvent(BaseModel):
     correlation_id: str
     cache_hit: bool = False
@@ -64,6 +72,9 @@ class SSEDoneEvent(BaseModel):
     usage: TokenUsage
     estimated_cost_usd: float = 0.0
     model_id: str | None = None
+    reasoning_effort: str | None = None
+    citations_verified: bool | None = None
+    unverified_citations: list[str] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
@@ -71,11 +82,5 @@ class HealthResponse(BaseModel):
     postgres: bool
     qdrant: bool
     version: str
-
-
-class DocumentInfo(BaseModel):
-    doc_id: str
-    filename: str
-    title: str
-    page_count: int
-    chunk_count: int
+    llm_provider: str | None = None
+    model_id: str | None = None
