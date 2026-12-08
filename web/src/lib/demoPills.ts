@@ -32,7 +32,7 @@ export const DEMO_PILLS: DemoPill[] = [
     tag: "Evidence Gate",
     tone: "amber",
     query:
-      "What was Datadog's projected Q4 2027 revenue guidance and European sovereign cloud capex?",
+      "What was Alphabet's projected Q4 2028 revenue guidance and European sovereign cloud capex?",
     docId: null,
   },
   {

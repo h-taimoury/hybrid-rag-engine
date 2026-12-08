@@ -38,7 +38,7 @@ def test_rrf_combines_dense_and_bm25_preserving_raw_scores():
             14.5,
             {"doc_id": "bosch-bme680", "page_number": 5, "text": "sensor spec"},
         ),
-        ("c3", 9.1, {"doc_id": "datadog-10q", "page_number": 2, "text": "001-39051"}),
+        ("c3", 9.1, {"doc_id": "alphabet-10q", "page_number": 2, "text": "001-37580"}),
     ]
 
     ranked = compute_rrf(dense, bm25, rrf_k=60, top_k=5)

@@ -28,7 +28,7 @@ describe("extractSSEFrames", () => {
 describe("parseCitationSegments", () => {
   it("extracts complete [doc_id:p.X] citations and leaves partial tags untouched", () => {
     const segments = parseCitationSegments(
-      "Supply is 1.71 V–3.6 V [bosch-bme680:p.7] and PrivateLink [aws-apigw-private:p.14] partial [datadog-10q:p.",
+      "Supply is 1.71 V–3.6 V [bosch-bme680:p.7] and PrivateLink [aws-apigw-private:p.14] partial [alphabet-10q:p.",
     );
 
     expect(segments).toEqual([
@@ -46,7 +46,7 @@ describe("parseCitationSegments", () => {
         docId: "aws-apigw-private",
         pageNumber: 14,
       },
-      { type: "text", value: " partial [datadog-10q:p." },
+      { type: "text", value: " partial [alphabet-10q:p." },
     ]);
   });
 

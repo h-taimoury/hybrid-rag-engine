@@ -162,7 +162,7 @@ export function ChatPane({
                 }
               }
             }}
-            placeholder="Ask about AWS API Gateway private APIs, Bosch BME680 specs, or Datadog 10-Q..."
+            placeholder="Ask about AWS API Gateway private APIs, Bosch BME680 specs, or Alphabet 10-Q..."
             className="flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
           />
           {isStreaming ? (

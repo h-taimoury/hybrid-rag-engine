@@ -16,9 +16,9 @@ CORPUS = [
         "max_pages": None,
     },
     {
-        "doc_id": "datadog-10q",
-        "filename": "datadog-10q.pdf",
-        "url": "https://investors.datadoghq.com/static-files/f78b779d-66aa-4f51-b032-2544dc3a22cc",
+        "doc_id": "alphabet-10q",
+        "filename": "alphabet-10q.pdf",
+        "url": "https://s206.q4cdn.com/479360582/files/doc_financials/2026/q3/GOOG-10-Q-Q3-2026.pdf",
         "max_pages": 32,
     },
 ]

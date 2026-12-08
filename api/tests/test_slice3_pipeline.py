@@ -31,7 +31,7 @@ def _sample_hit(doc_id: str, page: int, text: str) -> ChunkHit:
 
 def test_pii_redaction_masks_sensitive_data_and_preserves_skus():
     raw = (
-        "Send BME680 (BST-BME680-DS001-09, 1.71 V, file 001-39051) specs to "
+        "Send BME680 (BST-BME680-DS001-09, 1.71 V, file 001-37580) specs to "
         "audit.lead@example-corp.de or +49 170 5550192 with IBAN DE89370400440532013000."
     )
     res = evaluate_input_guardrails(raw)
@@ -43,7 +43,7 @@ def test_pii_redaction_masks_sensitive_data_and_preserves_skus():
     assert "audit.lead@example-corp.de" not in res.redacted_query
     assert "+49 170 5550192" not in res.redacted_query
     assert "BST-BME680-DS001-09" in res.redacted_query
-    assert "001-39051" in res.redacted_query
+    assert "001-37580" in res.redacted_query
     assert "1.71 V" in res.redacted_query
 
 
@@ -151,15 +151,15 @@ async def test_openai_provider_guards_temperature_by_reasoning_effort():
 
 def test_context_coherence_ordering_xml_and_citation_verifier():
     hits = [
-        _sample_hit("datadog-10q", 12, "Page 12 notes"),
+        _sample_hit("alphabet-10q", 12, "Page 12 notes"),
         _sample_hit("bosch-bme680", 11, "Pressure accuracy +/-0.12 hPa"),
         _sample_hit("bosch-bme680", 7, "VDD 1.71 V to 3.6 V"),
     ]
     ordered = order_chunks_for_prompt(hits)
     assert [(h.doc_id, h.page_number) for h in ordered] == [
+        ("alphabet-10q", 12),
         ("bosch-bme680", 7),
         ("bosch-bme680", 11),
-        ("datadog-10q", 12),
     ]
 
     xml = format_xml_context(hits)

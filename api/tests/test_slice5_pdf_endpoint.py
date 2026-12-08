@@ -61,9 +61,9 @@ def test_get_document_pdf_returns_404_when_file_missing(
     monkeypatch.setattr(
         main.clients,
         "pg_pool",
-        _FakePgPool({"datadog-10q": {"filename": "missing.pdf"}}),
+        _FakePgPool({"alphabet-10q": {"filename": "missing.pdf"}}),
     )
 
     client = TestClient(main.app)
-    resp = client.get("/api/v1/documents/datadog-10q/pdf")
+    resp = client.get("/api/v1/documents/alphabet-10q/pdf")
     assert resp.status_code == 404

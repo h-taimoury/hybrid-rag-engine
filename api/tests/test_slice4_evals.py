@@ -150,7 +150,7 @@ async def test_mocked_tier1_runner_skips_llm_audit_traps(
                 id="r-2",
                 category="refusal",
                 refusal_layer="llm_audit",
-                query="Datadog Q4 2027 guidance",
+                query="Alphabet Q4 2028 guidance",
             ),
             GoldenCase(
                 id="g-1",

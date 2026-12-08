@@ -31,9 +31,9 @@ CORPUS_MANIFEST = [
         "title": "Bosch Sensortec BME680 Environmental Sensor Datasheet",
     },
     {
-        "doc_id": "datadog-10q",
-        "filename": "datadog-10q.pdf",
-        "title": "Datadog, Inc. Form 10-Q (Q3 2025 Excerpt)",
+        "doc_id": "alphabet-10q",
+        "filename": "alphabet-10q.pdf",
+        "title": "Alphabet Inc. Form 10-Q (Q3 2026 Excerpt)",
     },
 ]
 
