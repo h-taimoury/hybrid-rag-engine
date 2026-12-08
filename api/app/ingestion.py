@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import asyncpg
-import fitz
+import pymupdf as fitz
 import tiktoken
 from qdrant_client import AsyncQdrantClient, models
 

@@ -112,7 +112,7 @@ export interface EvalCaseRecord {
   expected_doc_id?: string | null;
   expected_pages?: number[];
   refusal_layer?: string | null;
-  hit_at_5?: number | null;
+  hit_at_5?: boolean | number | null;
   mrr?: number | null;
   faithfulness?: number | null;
   valid_tags?: string[];
@@ -127,7 +127,8 @@ export interface EvalCaseRecord {
   e2e_ms?: number | null;
   top_chunks?: Array<{
     doc_id: string;
-    page_number: number;
+    page?: number;
+    page_number?: number;
     dense_score?: number;
     bm25_score?: number;
     rrf_score?: number;

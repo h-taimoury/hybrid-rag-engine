@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "hybrid-rag-engine"
-    app_version: str = "0.5.0"
+    app_version: str = "1.0.0"
     app_env: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000,http://localhost:8080"

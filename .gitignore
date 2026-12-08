@@ -13,3 +13,5 @@ dist/
 .playwright/
 test-results/
 playwright-report/
+web/test-results/
+web/playwright-report/

@@ -260,9 +260,9 @@ async def test_evals_api_falls_back_to_baseline_snapshot(
 @pytest.mark.asyncio
 async def test_eval_runner_persists_to_postgres_and_qdrant():
     from app.embeddings import LocalHybridEmbedder
+    from testcontainers.community.postgres import PostgresContainer
     from testcontainers.core.container import DockerContainer
-    from testcontainers.core.waiting_utils import wait_for_logs
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
     migration_sql = (REPO_ROOT / "migrations" / "001_init.sql").read_text(
         encoding="utf-8"
@@ -273,7 +273,7 @@ async def test_eval_runner_persists_to_postgres_and_qdrant():
         PostgresContainer("postgres:16-alpine") as pg,
         DockerContainer("qdrant/qdrant:latest").with_exposed_ports(6333) as qd,
     ):
-        wait_for_logs(qd, "Qdrant HTTP listening", timeout=30)
+        LogMessageWaitStrategy("Qdrant HTTP listening").wait_until_ready(qd)
         pg_url = pg.get_connection_url().replace(
             "postgresql+psycopg2://", "postgresql://"
         )

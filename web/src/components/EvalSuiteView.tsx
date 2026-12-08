@@ -371,9 +371,13 @@ export function EvalSuiteView() {
                             )}
                           </td>
                           <td className="px-3 py-2.5 font-mono text-slate-700">
-                            {c.hit_at_5 !== undefined && c.hit_at_5 !== null
-                              ? c.hit_at_5.toFixed(2)
-                              : "—"}
+                            {typeof c.hit_at_5 === "boolean"
+                              ? c.hit_at_5
+                                ? "1.00"
+                                : "0.00"
+                              : typeof c.hit_at_5 === "number"
+                                ? c.hit_at_5.toFixed(2)
+                                : "—"}
                           </td>
                           <td className="px-3 py-2.5 font-mono text-slate-700">
                             {c.mrr !== undefined && c.mrr !== null
@@ -440,7 +444,7 @@ export function EvalSuiteView() {
                                       {c.top_chunks
                                         .map(
                                           (tc) =>
-                                            `${tc.doc_id}:p.${tc.page_number}`,
+                                            `${tc.doc_id}:p.${tc.page ?? tc.page_number ?? "?"}`,
                                         )
                                         .join(" · ")}
                                     </span>

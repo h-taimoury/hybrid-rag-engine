@@ -18,10 +18,14 @@ jobs:
         run: pip install -e "./api[dev]"
       - name: Lint with Ruff
         run: ruff check api
-      - name: Run unit tests
+      - name: Run offline unit tests
         run: pytest api/tests -m "not integration" -q
-      - name: Validate Docker Compose syntax
-        run: docker compose config -q
+      - name: Validate dev and prod Docker Compose configs
+        env:
+          POSTGRES_PASSWORD: ci_validation_placeholder
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 
   web-typecheck-and-unit:
     runs-on: ubuntu-latest
@@ -33,11 +37,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install web dependencies
-        run: npm install --no-audit --no-fund
-      - name: TypeScript typecheck
-        run: npm run typecheck
-      - name: Run frontend unit tests
-        run: npm run test
-      - name: Build production bundle
-        run: npm run build
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Typecheck, unit tests, and production build
+        run: |
+          npm run typecheck
+          npm run test
+          npm run build

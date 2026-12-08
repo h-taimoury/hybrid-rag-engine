@@ -1,0 +1,41 @@
+# Production override:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Removes all host port bindings (ports: !reset []) so only Caddy on edge_proxy
+# exposes 80/443, unifies DATABASE_URL with POSTGRES_PASSWORD, and enables log rotation.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    restart: unless-stopped
+    logging: *default-logging
+
+  qdrant:
+    restart: unless-stopped
+    logging: *default-logging
+
+  api:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rag}
+    logging: *default-logging
+
+  web:
+    ports: !reset []
+    restart: unless-stopped
+    networks:
+      default: {}
+      edge_proxy:
+        aliases:
+          - hybrid-rag-web
+    logging: *default-logging
+
+networks:
+  edge_proxy:
+    external: true

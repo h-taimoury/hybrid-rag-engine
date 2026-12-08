@@ -1,0 +1,28 @@
+{
+    email {$ACME_EMAIL:admin@example.com}
+}
+
+{$RAG_DOMAIN:rag.example.com} {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Bypass response compression on SSE stream and flush immediately
+    @sse {
+        path /api/v1/query
+    }
+    handle @sse {
+        reverse_proxy hybrid-rag-web:80 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        encode zstd gzip
+        reverse_proxy hybrid-rag-web:80
+    }
+}
