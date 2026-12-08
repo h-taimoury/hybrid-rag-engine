@@ -1,14 +1,16 @@
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.budget import is_daily_budget_exceeded, record_daily_usage
@@ -197,6 +199,43 @@ async def list_documents() -> list[DocumentInfo]:
         )
         for r in rows
     ]
+
+
+DOC_ID_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+
+
+@app.api_route(
+    "/api/v1/documents/{doc_id}/pdf",
+    methods=["GET", "HEAD"],
+    tags=["rag"],
+)
+async def get_document_pdf(doc_id: str) -> FileResponse:
+    if not DOC_ID_SLUG_RE.fullmatch(doc_id):
+        raise HTTPException(status_code=400, detail="Invalid document ID format.")
+    if clients.pg_pool is None:
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    row = await clients.pg_pool.fetchrow(
+        "SELECT filename FROM documents WHERE doc_id = $1",
+        doc_id,
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    pdfs_root = settings.resolved_pdfs_dir.resolve()
+    safe_name = Path(str(row["filename"])).name
+    pdf_path = (pdfs_root / safe_name).resolve()
+
+    if not pdf_path.is_relative_to(pdfs_root) or not pdf_path.is_file():
+        raise HTTPException(status_code=404, detail="PDF file not available on disk.")
+
+    return FileResponse(
+        path=pdf_path,
+        media_type="application/pdf",
+        filename=safe_name,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @app.get("/api/v1/evals", response_model=EvalListResponse, tags=["evals"])

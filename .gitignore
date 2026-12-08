@@ -7,3 +7,9 @@ __pycache__/
 .DS_Store
 *.egg-info/
 data/pdfs/*.pdf
+
+node_modules/
+dist/
+.playwright/
+test-results/
+playwright-report/

@@ -22,3 +22,22 @@ jobs:
         run: pytest api/tests -m "not integration" -q
       - name: Validate Docker Compose syntax
         run: docker compose config -q
+
+  web-typecheck-and-unit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Run frontend unit tests
+        run: npm run test
+      - name: Build production bundle
+        run: npm run build

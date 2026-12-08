@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "hybrid-rag-engine"
-    app_version: str = "0.4.0"
+    app_version: str = "0.5.0"
     app_env: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000,http://localhost:8080"
@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     sparse_embed_model: str = "Qdrant/bm25"
 
     evals_dir: str = ""
+    pdfs_dir: str = ""
 
     rate_limit_per_min: int = 15
     rate_limit_per_day: int = 50
@@ -51,6 +52,15 @@ class Settings(BaseSettings):
         if container_path.exists():
             return container_path
         return Path(__file__).resolve().parents[2] / "evals"
+
+    @property
+    def resolved_pdfs_dir(self) -> Path:
+        if self.pdfs_dir.strip():
+            return Path(self.pdfs_dir.strip())
+        container_path = Path("/app/data/pdfs")
+        if container_path.exists():
+            return container_path
+        return Path(__file__).resolve().parents[2] / "data" / "pdfs"
 
 
 @lru_cache
